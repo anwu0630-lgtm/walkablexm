@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Walkable Xiamen · 厦门开放世界白模</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#cfd8dc;font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+#c{position:fixed;inset:0;display:block;touch-action:none}
+.panel{position:fixed;background:rgba(255,255,255,.88);border-radius:10px;padding:8px 10px;font-size:13px;color:#263238;box-shadow:0 2px 10px rgba(0,0,0,.18);z-index:5}
+#hud{left:10px;top:10px;max-width:300px;line-height:1.55}
+#hud b{font-size:15px}
+#modes{left:10px;bottom:10px;display:flex;gap:6px}
+button{border:1px solid #90a4ae;background:#fff;border-radius:8px;padding:7px 10px;font-size:13px;cursor:pointer}
+button.on{background:#37474f;color:#fff}
+#refs{right:10px;top:10px;width:168px;max-height:82vh;overflow:auto}
+#refs div{font-weight:600;margin-bottom:5px}
+#refs button{display:block;width:100%;text-align:left;margin:3px 0;padding:5px 8px;font-size:12px}
+#toast{left:50%;top:16px;transform:translateX(-50%);display:none;font-weight:600}
+#map{right:10px;bottom:10px;width:132px;height:132px;padding:4px}
+#map canvas{width:124px;height:124px;display:block}
+#credit{left:50%;bottom:8px;transform:translateX(-50%);font-size:11px;padding:3px 8px;white-space:nowrap}
+#joy{position:fixed;left:18px;bottom:76px;width:104px;height:104px;border-radius:50%;background:rgba(255,255,255,.35);border:1px solid rgba(55,71,79,.4);z-index:6;display:none;touch-action:none}
+#knob{position:absolute;left:32px;top:32px;width:40px;height:40px;border-radius:50%;background:rgba(55,71,79,.65)}
+@media(pointer:coarse){#joy{display:block}#hud{max-width:210px}#refs{width:132px}#map{display:none}}
+</style></head><body>
+<canvas id="c"></canvas>
+<div class="panel" id="hud"><b>Walkable Xiamen · L0 白模（十米级）</b><br>
+<span id="pos">加载中…</span><br>
+桌面：点击画面锁定鼠标 · WASD 移动 · Shift 疾跑<br>
+手机：左摇杆移动 · 拖拽转视角<br>
+全图自由漫游，无动线节点；水边与建筑有碰撞。<br>主角 res_001 · 通勤模式预留（地铁+步行45min）· 体力 <span id="stamina">100%</span></div>
+<div class="panel" id="toast"></div>
+<div class="panel" id="modes">
+<button data-m="walk" class="on">步行</button><button data-m="cycle">骑行</button>
+<button data-m="drive">驾车</button><button data-m="fly">开发飞行</button>
+<button id="spawnBtn">回出生点</button></div>
+<div class="panel" id="refs"><div>开发对照机位（非玩法）</div></div>
+<div class="panel" id="map"><canvas id="mapc" width="124" height="124"></canvas></div>
+<div class="panel" id="credit">白模数据 © OpenStreetMap contributors · Overture Maps (ODbL) · Copernicus Sentinel-2 · Meta/WRI</div>
+<div id="joy"><div id="knob"></div></div>
+<script src="data-1.js"></script>
+<script src="data-2.js"></script>
+<script src="data-3.js"></script>
+<script src="data-4.js"></script>
+<script src="data-5.js"></script>
+<script src="data-6.js"></script>
+<script src="data-7.js"></script>
+<script src="data-8.js"></script>
+<script src="data-9.js"></script>
+<script type="importmap">{"imports":{"three":"./lib/three.module.min.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+const Q=new URLSearchParams(location.search);
+const ll=(lat,lon)=>[-74+(lon-118.075)*101300,-98+(lat-24.49)*110800]; // [east,north] metres, approx
+let REFS=[];
+const renderer=new THREE.WebGLRenderer({canvas:document.getElementById('c'),antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0xc7d5dd);
+scene.fog=new THREE.Fog(0xc7d5dd,900,6500);
+const camera=new THREE.PerspectiveCamera(68,1,0.1,20000);
+camera.rotation.order='YXZ';
+scene.add(new THREE.HemisphereLight(0xffffff,0x8a9499,1.15));
+const sun=new THREE.DirectionalLight(0xffffff,1.6); sun.position.set(800,1400,500); scene.add(sun);
+function resize(){renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+// water + land (land alpha from water mask)
+const maskImg=new Image(); let maskData=null;
+const water=new THREE.Mesh(new THREE.PlaneGeometry(15000,15000),new THREE.MeshLambertMaterial({color:0x4d7f96}));
+water.rotation.x=-Math.PI/2; water.position.y=-0.4; scene.add(water);
+async function loadMask(){
+  await new Promise((res,rej)=>{maskImg.onload=res;maskImg.onerror=rej;maskImg.src='data:image/png;base64,'+window.__B64_mask});
+  const cv=document.createElement('canvas');cv.width=cv.height=3000;
+  const g=cv.getContext('2d');g.drawImage(maskImg,0,0);
+  maskData=g.getImageData(0,0,3000,3000).data;
+  const land=document.createElement('canvas');land.width=land.height=750;
+  const lg=land.getContext('2d'),im=lg.createImageData(750,750);
+  for(let y=0;y<750;y++)for(let x=0;x<750;x++){
+    const w=maskData[((y*4)*3000+x*4)*4]>0,i=(y*750+x)*4;
+    im.data[i]=196;im.data[i+1]=198;im.data[i+2]=194;im.data[i+3]=w?0:255;}
+  lg.putImageData(im,0,0);
+  const tex=new THREE.CanvasTexture(land);
+  const ground=new THREE.Mesh(new THREE.PlaneGeometry(15000,15000),
+    new THREE.MeshLambertMaterial({map:tex,transparent:true}));
+  ground.rotation.x=-Math.PI/2;scene.add(ground);
+  // minimap
+  const mc=document.getElementById('mapc').getContext('2d');
+  mc.drawImage(land,0,0,124,124);
+}
+const isWater=(x,y)=>{ // x east, y north
+  if(!maskData)return false;
+  const px=Math.floor((x+7500)/5),py=Math.floor((7500-y)/5);
+  if(px<0||py<0||px>=3000||py>=3000)return true;
+  return maskData[(py*3000+px)*4]>0;
+};
+
+// data: real polygon footprints (UTM50N local metres), extruded per chunk on demand
+let buildings=[],boxHash=new Map(),roadHash=new Map(),chunkIds=new Map(),builtChunks=new Map();
+const cellKey=(x,y)=>Math.floor(x/60)+','+Math.floor(y/60);
+const chunkKey=(x,y)=>Math.floor((x+7500)/1250)+','+Math.floor((y+7500)/1250);
+function buildChunk(ck){
+  if(builtChunks.has(ck))return;
+  const ids=chunkIds.get(ck); if(!ids)return;
+  const pos=[],colr=[];
+  for(const i of ids){
+    const{h,ring}=buildings[i];
+    const t=Math.min(h/60,1),r=0.92-0.25*t,g=0.92-0.24*t,b=0.90-0.18*t;
+    const contour=ring.map(p=>new THREE.Vector2(p[0],p[1]));
+    let tris=[]; try{tris=THREE.ShapeUtils.triangulateShape(contour,[])}catch(e){}
+    for(const tri of tris)for(const vi of tri){pos.push(ring[vi][0],h,-ring[vi][1]);colr.push(r,g,b)}
+    for(let k=0;k<ring.length;k++){
+      const[a1,b1]=ring[k],[a2,b2]=ring[(k+1)%ring.length];
+      const v=[[a1,0,-b1],[a2,0,-b2],[a2,h,-b2],[a1,0,-b1],[a2,h,-b2],[a1,h,-b1]];
+      for(const p of v){pos.push(...p);colr.push(r*0.94,g*0.94,b*0.94)}
+    }
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geo.setAttribute('color',new THREE.Float32BufferAttribute(colr,3));
+  geo.computeVertexNormals();geo.computeBoundingSphere();
+  const mesh=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide}));
+  const[cx,cy]=ck.split(',').map(Number);
+  mesh.userData.c=[-7500+(cx+0.5)*1250,-(-7500+(cy+0.5)*1250)];
+  scene.add(mesh);builtChunks.set(ck,mesh);window.__chunkMeshes.push(mesh);
+}
+function ensureChunks(){
+  for(const ck of chunkIds.keys()){
+    const[cx,cy]=ck.split(',').map(Number);
+    const wx=-7500+(cx+0.5)*1250,wy=-7500+(cy+0.5)*1250;
+    if(Math.hypot(wx-px,wy-py)<4200)buildChunk(ck);
+  }
+}
+async function loadData(){
+  window.__chunkMeshes=[];
+  const refs=await(await fetch('refs.json')).json();
+  REFS=refs.refs; SPAWN=refs.spawn; px=SPAWN[0]; py=SPAWN[1];
+  buildRefButtons();
+  const buf=Uint8Array.from(atob(window.__B64_buildings),c=>c.charCodeAt(0)).buffer;
+  const dv=new DataView(buf),nb=dv.getUint32(0,true); let off=4;
+  for(let i=0;i<nb;i++){
+    const n=dv.getUint16(off,true),h=dv.getFloat32(off+2,true);off+=6;
+    const ring=[];let mnx=1e9,mny=1e9,mxx=-1e9,mxy=-1e9;
+    for(let k=0;k<n;k++){const x=dv.getFloat32(off,true),y=dv.getFloat32(off+4,true);off+=8;
+      ring.push([x,y]);mnx=Math.min(mnx,x);mny=Math.min(mny,y);mxx=Math.max(mxx,x);mxy=Math.max(mxy,y)}
+    buildings.push({h,ring,bbox:[mnx,mny,mxx,mxy]});
+    const ck=chunkKey((mnx+mxx)/2,(mny+mxy)/2);
+    (chunkIds.get(ck)||chunkIds.set(ck,[]).get(ck)).push(i);
+    for(let a=Math.floor(mnx/60);a<=Math.floor(mxx/60);a++)
+      for(let b=Math.floor(mny/60);b<=Math.floor(mxy/60);b++){
+        const hk=a+','+b;(boxHash.get(hk)||boxHash.set(hk,[]).get(hk)).push(i)}
+  }
+  const rbuf=Uint8Array.from(atob(window.__B64_roads),c=>c.charCodeAt(0)).buffer;
+  const rd=new DataView(rbuf),nr=rd.getUint32(0,true);
+  const f=new Float32Array(rbuf,4);
+  const shades=[0.32,0.38,0.45,0.52,0.58,0.64,0.7,0.5,0.5,0.5];
+  const rchunks=new Map();
+  for(let i=0;i<nr;i++){
+    const[x1,y1,x2,y2,w,cls]=f.subarray(i*6,i*6+6);
+    const dx=x2-x1,dy=y2-y1,len=Math.hypot(dx,dy);if(len<0.5)continue;
+    const nx=-dy/len*w/2,ny=dx/len*w/2,g=shades[Math.min(cls,9)]??0.6;
+    const ck=chunkKey((x1+x2)/2,(y1+y2)/2);
+    const arr=rchunks.get(ck)||rchunks.set(ck,{pos:[],colr:[]}).get(ck);
+    const v=[[x1+nx,y1+ny],[x1-nx,y1-ny],[x2+nx,y2+ny],[x1-nx,y1-ny],[x2-nx,y2-ny],[x2+nx,y2+ny]];
+    for(const[vx,vy]of v){arr.pos.push(vx,0.15,-vy);arr.colr.push(g,g,g*1.02)}
+    const k=cellKey((x1+x2)/2,(y1+y2)/2);
+    (roadHash.get(k)||roadHash.set(k,[]).get(k)).push([x1,y1,x2,y2,w]);
+  }
+  for(const[ck,arr]of rchunks){
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(arr.pos,3));
+    geo.setAttribute('color',new THREE.Float32BufferAttribute(arr.colr,3));
+    geo.computeVertexNormals();geo.computeBoundingSphere();
+    const rm=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide}));
+    const[cx,cy]=ck.split(',').map(Number);
+    rm.userData.c=[-7500+(cx+0.5)*1250,-(-7500+(cy+0.5)*1250)];
+    scene.add(rm);window.__chunkMeshes.push(rm);
+  }
+  document.getElementById('pos').dataset.ready='1';
+  ensureChunks();
+  return{nb,nr};
+}
+
+function onRoad(x,y){
+  for(let a=-1;a<2;a++)for(let b=-1;b<2;b++){
+    const segs=roadHash.get(Math.floor(x/60)+a+','+(Math.floor(y/60)+b));if(!segs)continue;
+    for(const[x1,y1,x2,y2,w]of segs){
+      const dx=x2-x1,dy=y2-y1,L2=dx*dx+dy*dy||1;
+      let t=((x-x1)*dx+(y-y1)*dy)/L2;t=Math.max(0,Math.min(1,t));
+      if(Math.hypot(x-(x1+dx*t),y-(y1+dy*t))<w/2+2.5)return true;
+    }}return false;
+}
+
+function pointInRing(x,y,ring){
+  let inside=false;
+  for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+    const[xi,yi]=ring[i],[xj,yj]=ring[j];
+    if(((yi>y)!==(yj>y))&&(x<(xj-xi)*(y-yi)/(yj-yi)+xi))inside=!inside;
+  }return inside;
+}
+function collides(x,y){
+  if(Math.abs(x)>7400||Math.abs(y)>7400)return'edge';
+  const ids=boxHash.get(cellKey(x,y));
+  if(ids)for(const i of ids){
+    const b=buildings[i];
+    if(x<b.bbox[0]-0.45||x>b.bbox[2]+0.45||y<b.bbox[1]-0.45||y>b.bbox[3]+0.45)continue;
+    if(pointInRing(x,y,b.ring))return'building';
+  }
+  if(isWater(x,y)&&!onRoad(x,y))return'water';
+  return null;
+}
+// player
+let SPAWN=[340,-4202]; // snapped to Zhongshan Rd centerline, replaced by refs.json
+let px=340,py=-4202,pz=1.6,yaw=-Math.PI/2,pitch=0,mode='walk';
+const SPEEDS={walk:1.6,cycle:6,drive:16,fly:60};
+function goto(x,y,headingDeg,height=1.6){px=x;py=y;pz=height;yaw=-headingDeg*Math.PI/180;pitch=height>10?-0.35:0}
+const refsDiv=document.getElementById('refs');
+function buildRefButtons(){
+for(const[id,name,x,y,hd,h]of REFS){
+  const btn=document.createElement('button');btn.textContent=name;btn.dataset.ref=id;
+  btn.onclick=()=>{goto(x,y,hd,h);toast('开发对照机位：'+name)};
+  refsDiv.appendChild(btn);
+  const pole=new THREE.Mesh(new THREE.CylinderGeometry(0.4,0.4,26,6),new THREE.MeshBasicMaterial({color:0xd84315}));
+  pole.position.set(x,13,-y);scene.add(pole);
+}}
+// detail-spec reserved spots (L0 only marks positions; no detail layers before whitebox acceptance)
+const DETAIL_SPOTS=[
+ ['果筐道具位(八市)',24.457,118.083,90],['街口三店预留位',24.4535,118.0815,90],
+ ['最近一窗预留位',24.4532,118.0805,90],['屋檐瓦面预留位(鼓浪屿)',24.446,118.066,90],
+ ['城门拱券预留位',24.456,118.080,0],['路面铺石样件段',24.453,118.082,90]];
+const dh=document.createElement('div');dh.textContent='细化预留位（白模不实施）';dh.style.marginTop='8px';
+refsDiv.appendChild(dh);
+for(const[name,lat,lon,hd]of DETAIL_SPOTS){
+  const btn=document.createElement('button');btn.textContent=name;
+  btn.onclick=()=>{const[x,y]=ll(lat,lon);goto(x,y,hd);toast(name+'：仅预留，白模验收后细化')};
+  refsDiv.appendChild(btn);
+  const[x,y]=ll(lat,lon);
+  const mk=new THREE.Mesh(new THREE.BoxGeometry(6,6,6),
+    new THREE.MeshBasicMaterial({color:0xfb8c00,wireframe:true}));
+  mk.position.set(x,3,-y);scene.add(mk);
+}
+// opening flying-vehicle reserved spot (detail layer later; fix plate text/towers, do not copy ref errors)
+{const[x,y]=ll(24.447,118.070);
+ const mk=new THREE.Mesh(new THREE.BoxGeometry(8,4,12),new THREE.MeshBasicMaterial({color:0x00838f,wireframe:true}));
+ mk.position.set(x,80,-y);scene.add(mk);}
+// protagonist commute reserve: metro station markers (detail layer implements behaviour sim)
+for(const[name,lat,lon]of [['镇海路地铁站',24.451,118.082],['中山公园地铁站',24.458,118.088],['厦门站',24.468,118.114]]){
+  const[x,y]=ll(lat,lon);
+  const mk=new THREE.Mesh(new THREE.CylinderGeometry(1.2,1.2,18,8),new THREE.MeshBasicMaterial({color:0x1565c0}));
+  mk.position.set(x,9,-y);scene.add(mk);
+}
+document.getElementById('spawnBtn').onclick=()=>goto(SPAWN[0],SPAWN[1],0);
+for(const b of document.querySelectorAll('#modes button[data-m]'))
+  b.onclick=()=>{mode=b.dataset.m;document.querySelectorAll('#modes button').forEach(x=>x.classList.toggle('on',x===b));
+    if(mode!=='fly')pz=mode==='drive'?2.2:1.6;toast('模式：'+b.textContent)};
+let toastT=0;
+function toast(t){const el=document.getElementById('toast');el.textContent=t;el.style.display='block';
+  clearTimeout(toastT);toastT=setTimeout(()=>el.style.display='none',2600)}
+// input
+const keys={};
+addEventListener('keydown',e=>keys[e.code]=true);
+addEventListener('keyup',e=>keys[e.code]=false);
+const canvas=document.getElementById('c');
+canvas.addEventListener('click',()=>{if(matchMedia('(pointer:fine)').matches)canvas.requestPointerLock()});
+addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas){
+  yaw-=e.movementX*0.0022;pitch=Math.max(-1.4,Math.min(1.4,pitch-e.movementY*0.0022))}});
+let joyVec=[0,0],lookId=null,lastLook=null;
+const joy=document.getElementById('joy'),knob=document.getElementById('knob');
+joy.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
+joy.addEventListener('touchmove',e=>{e.preventDefault();const r=joy.getBoundingClientRect(),t=e.touches[0];
+  let dx=(t.clientX-r.left-52)/40,dy=(t.clientY-r.top-52)/40;
+  const L=Math.hypot(dx,dy);if(L>1){dx/=L;dy/=L}joyVec=[dx,-dy];
+  knob.style.left=32+dx*30+'px';knob.style.top=32+dy*30+'px'},{passive:false});
+joy.addEventListener('touchend',()=>{joyVec=[0,0];knob.style.left='32px';knob.style.top='32px'});
+canvas.addEventListener('touchstart',e=>{for(const t of e.changedTouches)
+  if(t.clientX>innerWidth*0.35){lookId=t.identifier;lastLook=[t.clientX,t.clientY]}},{passive:true});
+canvas.addEventListener('touchmove',e=>{for(const t of e.changedTouches)if(t.identifier===lookId){
+  yaw-=(t.clientX-lastLook[0])*0.005;pitch=Math.max(-1.4,Math.min(1.4,pitch-(t.clientY-lastLook[1])*0.005));
+  lastLook=[t.clientX,t.clientY]}},{passive:true});
+// url camera for screenshots / dev
+const camParam=Q.get('cam');
+if(camParam){const r=REFS.find(r=>r[0]===camParam);
+  if(r){goto(r[2],r[3],r[4],r[5])}
+  else if(camParam==='spawn')goto(SPAWN[0],SPAWN[1],0);
+  else if(camParam==='water'){const[x,y]=ll(24.449,118.0725);goto(x,y,270)}
+  else if(camParam==='overview'){goto(-2500,-6500,35,900);pitch=-0.5}}
+if(Q.get('hud')==='0')for(const id of['hud','refs','modes','map','credit','joy'])
+  document.getElementById(id).style.display='none';
+let last=performance.now(),fpsN=0,fpsT=0,frameN=0;
+function frame(now){
+  if(Q.get('shot')==='1'&&window.__whiteboxReady&&++frameN>8)return; // single-frame screenshot mode
+  requestAnimationFrame(frame);
+  const dt=Math.min((now-last)/1000,0.05);last=now;
+  fpsN++;fpsT+=dt;
+  let fwd=(keys.KeyW?1:0)-(keys.KeyS?1:0)+joyVec[1];
+  let str=(keys.KeyD?1:0)-(keys.KeyA?1:0)+joyVec[0];
+  const L=Math.hypot(fwd,str);if(L>1){fwd/=L;str/=L}
+  const sp=SPEEDS[mode]*(keys.ShiftLeft||keys.ShiftRight?(mode==='walk'?2.8:1.8):1);
+  // forward in east/north: heading vector
+  const fx=-Math.sin(yaw),fz=-Math.cos(yaw); // three-space forward x,z ; north=-z
+  const rx=-fz,rz=fx;
+  let mx=(fx*fwd+rx*str)*sp*dt, mz=(fz*fwd+rz*str)*sp*dt;
+  if(mode==='fly'){
+    px+=mx;py-=mz;
+    if(keys.Space)pz+=30*dt;if(keys.KeyC)pz=Math.max(1.6,pz-30*dt);
+    px=Math.max(-7400,Math.min(7400,px));py=Math.max(-7400,Math.min(7400,py));
+  }else{
+    // axis-separated collision slide
+    const hitX=collides(px+mx,py),hitY=collides(px,py-mz);
+    if(!hitX)px+=mx; if(!hitY)py-=mz;
+    const hit=hitX||hitY;
+    if(hit==='water')toast('水边边界：不可步行入水（桥面道路可通行）');
+    else if(hit==='building')toast('建筑碰撞');
+    else if(hit==='edge')toast('已到 15km 世界边界，请回转');
+  }
+  camera.position.set(px,pz,-py);camera.rotation.set(pitch,yaw,0);
+  if(fpsT>0.5){
+    ensureChunks();
+    if(window.__chunkMeshes)for(const msh of window.__chunkMeshes){
+      const c=msh.userData.c;
+      if(c)msh.visible=Math.hypot(c[0]-px,c[1]+py)<4200;
+    }
+    const heading=(((-yaw)*180/Math.PI)%360+360)%360;
+    document.getElementById('pos').textContent=
+      `位置 东${Math.round(px)}m 北${Math.round(py)}m · 朝向${Math.round(heading)}° · ${mode} · ${Math.round(fpsN/fpsT)}fps(本机)`;
+    const mc=document.getElementById('mapc').getContext('2d');
+    mc.fillStyle='#d84315';mc.beginPath();
+    mc.arc((px+7500)/15000*124,(7500-py)/15000*124,3,0,7);mc.fill();
+    fpsN=0;fpsT=0;
+  }
+  renderer.render(scene,camera);
+}
+window.__wb={get pos(){return[px,py,pz,yaw]},goto,collides,isWater,onRoad,ll};
+Promise.all([loadMask(),loadData()]).then(([_,d])=>{
+  toast(`白模加载完成：建筑轮廓 ${d.nb} · 道路段 ${d.nr}`);
+  window.__whiteboxReady=true;
+  if(camParam){const r=REFS.find(r=>r[0]===camParam);
+    if(r)goto(r[2],r[3],r[4],r[5]); else if(camParam==='spawn')goto(SPAWN[0],SPAWN[1],0);}
+  ensureChunks();
+}).catch(e=>{document.getElementById('pos').textContent='加载失败：'+e.message});
+requestAnimationFrame(frame);
+</script></body></html>
